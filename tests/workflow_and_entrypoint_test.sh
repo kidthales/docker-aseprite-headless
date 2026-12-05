@@ -485,7 +485,27 @@ fi
 assert_trivy_jobs_have_checkout() {
 	wf="$1"
 	awk '
+		function strip_yaml_scalar(val) {
+			sub(/[ \t]+#.*$/, "", val)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			if ((val ~ /^".*"$/) || (val ~ /^'\''.*'\''$/)) {
+				val = substr(val, 2, length(val) - 2)
+			}
+			return val
+		}
+		function finish_checkout_step() {
+			if (!in_checkout) {
+				return
+			}
+			if (sparse_checkout == ".trivyignore" && sparse_cone_mode != "false") {
+				printf "FAIL: %s job \"%s\" actions/checkout at line %d with sparse-checkout: .trivyignore must set sparse-checkout-cone-mode: false (got: \"%s\")\n", FILENAME, job, checkout_line, sparse_cone_mode > "/dev/stderr"
+				failed = 1
+			}
+			in_checkout = 0
+			in_with = 0
+		}
 		function check_job() {
+			finish_checkout_step()
 			if (job != "" && has_trivyignores) {
 				trivy_jobs++
 				if (missing_checkout) {
@@ -494,7 +514,7 @@ assert_trivy_jobs_have_checkout() {
 				}
 			}
 		}
-		/^[ \t]*#/ { next }
+		/^[ \t]*#/ || /^[ \t]*$/ { next }
 		/^jobs:[ \t]*(#.*)?$/ { in_jobs = 1; next }
 		/^[A-Za-z0-9_-]+:/ {
 			if (in_jobs) {
@@ -514,8 +534,41 @@ assert_trivy_jobs_have_checkout() {
 			next
 		}
 		in_jobs && job != "" {
+			if (in_checkout && $0 ~ /^[ \t]*-[ \t]+/) {
+				finish_checkout_step()
+			}
 			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?actions\/checkout@/) {
 				has_checkout = 1
+				in_checkout = 1
+				in_with = 0
+				checkout_line = NR
+				sparse_checkout = ""
+				sparse_cone_mode = ""
+				next
+			}
+			if (in_checkout) {
+				if (in_with) {
+					match($0, /^[ \t]*/)
+					if (RLENGTH > with_indent) {
+						if ($0 ~ /^[ \t]*sparse-checkout:[ \t]*/) {
+							val = $0
+							sub(/^[ \t]*sparse-checkout:[ \t]*/, "", val)
+							sparse_checkout = strip_yaml_scalar(val)
+						} else if ($0 ~ /^[ \t]*sparse-checkout-cone-mode:[ \t]*/) {
+							val = $0
+							sub(/^[ \t]*sparse-checkout-cone-mode:[ \t]*/, "", val)
+							sparse_cone_mode = tolower(strip_yaml_scalar(val))
+						}
+						next
+					}
+					in_with = 0
+				}
+				if ($0 ~ /^[ \t]*with:[ \t]*(#.*)?$/) {
+					match($0, /^[ \t]*/)
+					with_indent = RLENGTH
+					in_with = 1
+					next
+				}
 			}
 			if ($0 ~ /^[ \t]*trivyignores:[ \t]*/) {
 				has_trivyignores = 1
@@ -561,6 +614,37 @@ printf '%s\n' \
 	'      - uses: actions/checkout@v7' > "$TMP_BIN/late-checkout.yml"
 if assert_trivy_jobs_have_checkout "$TMP_BIN/late-checkout.yml" 2>/dev/null; then
 	printf 'FAIL: expected trivyignores guard to fail when actions/checkout follows trivyignores\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  merge-manifests:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          sparse-checkout: .trivyignore' \
+	'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' \
+	'        with:' \
+	"          trivyignores: '.trivyignore'" > "$TMP_BIN/missing-cone-mode.yml"
+if assert_trivy_jobs_have_checkout "$TMP_BIN/missing-cone-mode.yml" 2>/dev/null; then
+	printf 'FAIL: expected trivyignores guard to fail when sparse-checkout: .trivyignore omits sparse-checkout-cone-mode: false\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  merge-manifests:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          sparse-checkout: .trivyignore' \
+	'          sparse-checkout-cone-mode: true' \
+	'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' \
+	'        with:' \
+	"          trivyignores: '.trivyignore'" > "$TMP_BIN/enabled-cone-mode.yml"
+if assert_trivy_jobs_have_checkout "$TMP_BIN/enabled-cone-mode.yml" 2>/dev/null; then
+	printf 'FAIL: expected trivyignores guard to fail when sparse-checkout: .trivyignore sets sparse-checkout-cone-mode: true\n' >&2
 	exit 1
 fi
 
@@ -932,6 +1016,113 @@ printf '%s\n' \
 	'          jq -r --arg arches "$arches" "."' > "$TMP_BIN/missing-prune-arch.yml"
 if assert_prune_covers_matrix_arches "$TMP_BIN/missing-prune-arch.yml" 2>/dev/null; then
 	printf 'FAIL: expected prune arch parity check to fail when matrix adds an uncovered arch\n' >&2
+	exit 1
+fi
+
+assert_checkout_persist_credentials_disabled() {
+	wf="$1"
+	awk '
+		function strip_yaml_scalar(val) {
+			sub(/[ \t]+#.*$/, "", val)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			if ((val ~ /^".*"$/) || (val ~ /^'\''.*'\''$/)) {
+				val = substr(val, 2, length(val) - 2)
+			}
+			return val
+		}
+		function finish_checkout_step() {
+			if (!in_checkout) {
+				return
+			}
+			if (persist_creds != "false") {
+				printf "FAIL: %s actions/checkout step at line %d must set persist-credentials: false (got: \"%s\")\n", FILENAME, checkout_line, persist_creds > "/dev/stderr"
+				failed = 1
+			}
+			in_checkout = 0
+			in_with = 0
+		}
+		/^[ \t]*#/ || /^[ \t]*$/ { next }
+		{
+			if (in_checkout) {
+				if ($0 ~ /^[ \t]*-[ \t]+/ || $0 ~ /^  [A-Za-z0-9_-]+:/ || $0 ~ /^[A-Za-z0-9_-]+:/) {
+					finish_checkout_step()
+				}
+			}
+			if (in_checkout) {
+				if (in_with) {
+					match($0, /^[ \t]*/)
+					if (RLENGTH > with_indent) {
+						if ($0 ~ /^[ \t]*persist-credentials:[ \t]*/) {
+							val = $0
+							sub(/^[ \t]*persist-credentials:[ \t]*/, "", val)
+							persist_creds = tolower(strip_yaml_scalar(val))
+						}
+						next
+					}
+					in_with = 0
+				}
+				if ($0 ~ /^[ \t]*with:[ \t]*(#.*)?$/) {
+					match($0, /^[ \t]*/)
+					with_indent = RLENGTH
+					in_with = 1
+					next
+				}
+				next
+			}
+			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?actions\/checkout@/) {
+				in_checkout = 1
+				in_with = 0
+				checkout_line = NR
+				persist_creds = ""
+			}
+		}
+		END {
+			finish_checkout_step()
+			exit failed
+		}
+	' "$wf"
+}
+
+for wf in "$REPO_ROOT"/.github/workflows/*.yml; do
+	assert_checkout_persist_credentials_disabled "$wf"
+done
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' > "$TMP_BIN/checkout-missing-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-missing-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when persist-credentials is omitted\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          persist-credentials: true' > "$TMP_BIN/checkout-true-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-true-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when persist-credentials is true\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  first:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          persist-credentials: false' \
+	'  second:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          sparse-checkout: .trivyignore' > "$TMP_BIN/checkout-second-missing-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-second-missing-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when a subsequent checkout omits persist-credentials\n' >&2
 	exit 1
 fi
 
