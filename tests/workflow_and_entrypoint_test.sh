@@ -103,6 +103,16 @@ fi
 DOCKERFILE="$REPO_ROOT/Dockerfile"
 LINT_YML="$REPO_ROOT/.github/workflows/lint.yml"
 BASE_YML="$REPO_ROOT/.github/workflows/base.yml"
+TASKFILE="$REPO_ROOT/Taskfile.yml"
+
+if ! grep -Eq 'ghcr\.io/jqlang/jq@sha256:[0-9a-f]{64}' "$TASKFILE"; then
+	printf 'FAIL: Taskfile.yml must pin ghcr.io/jqlang/jq by immutable @sha256 digest\n' >&2
+	exit 1
+fi
+if grep -Eq 'ghcr\.io/jqlang/jq:[^[:space:]]+' "$TASKFILE"; then
+	printf 'FAIL: Taskfile.yml must not use an unpinned ghcr.io/jqlang/jq tag\n' >&2
+	exit 1
+fi
 
 # Semantic test of the live Dockerfile git clone + commit-SHA fallback block
 # shellcheck disable=SC2016

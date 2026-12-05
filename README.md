@@ -58,12 +58,18 @@ task build
 # Run container smoke test
 task test
 
+# Run unit tests only (requires container registry access when uncached)
+task test:unit
+
 # Run static analysis suite (BuildKit check, Hadolint, ShellCheck, Actionlint, EditorConfig)
 task lint
 
 # Print resolved bake configuration
 task print
 ```
+
+> [!NOTE]
+> `task test:unit` (and Local CI Gate 3) builds an ephemeral test image from `ubuntu:26.04` and a digest-pinned `ghcr.io/jqlang/jq` binary, so it requires container registry access when the Docker layer cache is cold. Subsequent runs reuse the local Docker layer cache.
 
 ### Configuration via `.env`
 
