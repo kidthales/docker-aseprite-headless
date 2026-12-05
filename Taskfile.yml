@@ -31,8 +31,9 @@ tasks:
     desc: Run unit tests for workflow retention rules, entrypoint behavior, and Dockerfile/CI invariants (requires registry access when uncached)
     cmds:
       # Requires container registry access when uncached (also invoked by Local CI Gate 3); subsequent runs use Docker layer cache.
-      - printf 'FROM ubuntu:26.04\nCOPY --from=ghcr.io/jqlang/jq@sha256:096b83865ad59b5b02841f103f83f45c51318394331bf1995e187ea3be937432 /jq /usr/local/bin/jq\n' | docker build -q -t docker-aseprite-headless-test - # v1.7.1
-      - docker run --rm -v "{{.ROOT_DIR}}:/work:ro" -w /work docker-aseprite-headless-test sh tests/workflow_and_entrypoint_test.sh
+      # Pin ghcr.io/jqlang/jq v1.7.1 by immutable multi-arch @sha256 digest (machine-verified in tests/workflow_and_entrypoint_test.sh).
+      - printf 'FROM ubuntu:26.04\nCOPY --from=ghcr.io/jqlang/jq@sha256:096b83865ad59b5b02841f103f83f45c51318394331bf1995e187ea3be937432 /jq /usr/local/bin/jq\n' | docker build -q -t docker-aseprite-headless-test -
+      - docker run --rm -e DOCKER_TEST_HARNESS=1 -v "{{.ROOT_DIR}}:/work:ro" -w /work docker-aseprite-headless-test sh tests/workflow_and_entrypoint_test.sh
 
   test:pwsh:
     desc: Run PowerShell local CI runner unit and negative-path tests
