@@ -113,6 +113,6 @@ ASEPRITE_GIT_REF=v1.3.18.6 docker buildx bake -f .env -f docker-bake.hcl --pull 
 ## GitHub Actions CI
 
 Automated workflows are included under `.github/workflows/`:
-- **`lint.yml`**: Runs zero-install containerized static analysis, multi-architecture build/smoke verification, and local Trivy vulnerability scanning on every pull request.
+- **`lint.yml`**: Runs zero-install containerized static analysis (`task lint`), unit and PowerShell CI runner tests (`task test:unit`, `task test:pwsh`), multi-architecture build/smoke verification, and local Trivy vulnerability scanning on every pull request.
 - **`batch.yml`**: Scheduled daily build testing the `main` branch.
 - **`base.yml`**: Multi-platform matrix build across native `ubuntu-latest` (amd64) and `ubuntu-26.04-arm` (arm64) runners with BuildKit GitHub Actions caching.

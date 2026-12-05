@@ -47,8 +47,8 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force-rebuild }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          if ! [[ "$ASEPRITE_GIT_REF" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo "Error: aseprite-git-ref '$ASEPRITE_GIT_REF' contains invalid OCI tag characters (allowed: A-Za-z0-9._-)." >&2
+          if ! [[ "$ASEPRITE_GIT_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,112}$ ]]; then
+            echo "Error: aseprite-git-ref '$ASEPRITE_GIT_REF' must be 1-113 chars matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,112}$ (leaving headroom for -headless-arm64 within the 128-byte OCI tag cap)." >&2
             exit 1
           fi
 
