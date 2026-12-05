@@ -226,14 +226,14 @@ jobs:
             done
           done
 
-          # Prune older BuildKit type=gha cache entries (index- and buildkit-blob-) on main beyond a 5 GiB LRU budget
+          # Prune older BuildKit type=gha cache entries (index-amd64-, index-arm64-, and buildkit-blob-) on main beyond a 5 GiB LRU budget
           # so combined ccache (<= 4 GiB) + BuildKit caches stay under GitHub's 10 GiB repo cap.
           if ! gha_response=$(gh api --paginate --slurp \
             "/repos/${REPO}/actions/caches?ref=refs/heads/main&sort=last_accessed_at&direction=desc&per_page=100"); then
             echo "::warning::Failed to list BuildKit GHA cache entries for refs/heads/main"
             failed=1
           elif ! stale_gha_ids=$(printf '%s\n' "$gha_response" | jq -r '
-            [.[].actions_caches[] | select((.key // "") | (startswith("buildkit-blob-") or startswith("index-")))]
+            [.[].actions_caches[] | select((.key // "") | (startswith("buildkit-blob-") or startswith("index-amd64-") or startswith("index-arm64-")))]
             | sort_by(.last_accessed_at // .created_at) | reverse
             | reduce .[] as $item (
                 {acc: 0, full: false, drop: []};

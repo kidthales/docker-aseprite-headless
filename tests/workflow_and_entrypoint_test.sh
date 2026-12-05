@@ -388,7 +388,7 @@ if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ] && [ "${3:-}" = "--slurp"
 			printf '[{"actions_caches":[{"id":201,"created_at":"2026-11-17T01:00:00Z"}]}]\n'
 			;;
 		*)
-			printf '[{"actions_caches":[{"id":302,"key":"buildkit-blob-1-sha256:aaa","last_accessed_at":"2026-11-17T01:00:00Z","size_in_bytes":1000000000},{"id":301,"key":"index-amd64-1-abc#1","last_accessed_at":"2026-11-17T03:00:00Z","size_in_bytes":3000000000},{"id":304,"key":"cache-trivy-2026-11-17","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":101,"key":"ccache-amd64-main-1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":2000000000}]},{"actions_caches":[{"id":303,"key":"buildkit-blob-1-sha256:bbb","created_at":"2026-11-17T02:00:00Z","size_in_bytes":2000000000},{"id":305,"key":"buildkit-blob-1-sha256:ccc","last_accessed_at":"2026-11-16T00:00:00Z","size_in_bytes":100}]}]\n'
+			printf '[{"actions_caches":[{"id":302,"key":"buildkit-blob-1-sha256:aaa","last_accessed_at":"2026-11-17T01:00:00Z","size_in_bytes":1000000000},{"id":301,"key":"index-amd64-1-abc#1","last_accessed_at":"2026-11-17T03:00:00Z","size_in_bytes":3000000000},{"id":304,"key":"cache-trivy-2026-11-17","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":306,"key":"index-docs-v1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":101,"key":"ccache-amd64-main-1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":2000000000}]},{"actions_caches":[{"id":303,"key":"buildkit-blob-1-sha256:bbb","created_at":"2026-11-17T02:00:00Z","size_in_bytes":2000000000},{"id":307,"key":"index-arm64-1-def#1","last_accessed_at":"2026-11-16T01:00:00Z","size_in_bytes":500000000},{"id":305,"key":"buildkit-blob-1-sha256:ccc","last_accessed_at":"2026-11-16T00:00:00Z","size_in_bytes":100}]}]\n'
 			;;
 	esac
 	exit 0
@@ -398,21 +398,22 @@ exit 97
 EOF
 chmod +x "$TMP_BIN/gh"
 
-# Prune Case A (Positive): real jq keeps newest ccache (101, 201), preserves non-BuildKit caches (304),
-# keeps BuildKit entries within 5 GiB LRU budget (301, 303), and deletes older ccache (102, 103) and over-budget BuildKit entries (302, 305)
+# Prune Case A (Positive): real jq keeps newest ccache (101, 201), preserves non-BuildKit caches (304, 306),
+# keeps BuildKit entries within 5 GiB LRU budget (301, 303), and deletes older ccache (102, 103) and over-budget BuildKit entries (302, 307, 305)
 : > "$GH_LOG"
 PATH="$TMP_BIN:$PATH" GH_LOG="$GH_LOG" REPO="kidthales/docker-aseprite-headless" bash -c "$PRUNE_SNIPPET"
 for expected_del in \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/102" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/103" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/302" \
+	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/307" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/305"; do
 	if ! grep -Fq -- "$expected_del" "$GH_LOG"; then
 		printf 'FAIL: prune-ccache missing expected delete: %s\n' "$expected_del" >&2
 		exit 1
 	fi
 done
-for kept_id in 101 201 301 303 304; do
+for kept_id in 101 201 301 303 304 306; do
 	if grep -Fq -- "/actions/caches/${kept_id}" "$GH_LOG"; then
 		printf 'FAIL: prune-ccache must not delete newest, in-budget, or non-BuildKit cache id %s\n' "$kept_id" >&2
 		exit 1
