@@ -1126,4 +1126,42 @@ if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-second-missin
 	exit 1
 fi
 
+# Extract and test the live aseprite-git-ref OCI tag regex from base.yml
+BASE_TAG_REGEX=$(sed -n 's/^[[:space:]]*if ! \[\[ "[$]ASEPRITE_GIT_REF" =~ \([^ ]*\) \]\]; then.*/\1/p' "$BASE_YML")
+if [ -z "$BASE_TAG_REGEX" ]; then
+	printf 'FAIL: could not extract aseprite-git-ref regex from %s\n' "$BASE_YML" >&2
+	exit 1
+fi
+
+assert_base_ref_matches() {
+	ref="$1"
+	if ! printf '%s\n' "$ref" | grep -Eq "$BASE_TAG_REGEX"; then
+		printf 'FAIL: expected base.yml aseprite-git-ref regex to match %s\n' "$ref" >&2
+		exit 1
+	fi
+}
+
+assert_base_ref_rejected() {
+	ref="$1"
+	if printf '%s\n' "$ref" | grep -Eq "$BASE_TAG_REGEX"; then
+		printf 'FAIL: expected base.yml aseprite-git-ref regex to reject %s\n' "$ref" >&2
+		exit 1
+	fi
+}
+
+REF_113=$(awk 'BEGIN { for (i = 0; i < 113; i++) printf "a" }')
+REF_114=$(awk 'BEGIN { for (i = 0; i < 114; i++) printf "a" }')
+
+assert_base_ref_matches "main"
+assert_base_ref_matches "v1.3.18.6"
+assert_base_ref_matches "$SHA_REF"
+assert_base_ref_matches "$REF_113"
+
+assert_base_ref_rejected "-bad"
+assert_base_ref_rejected ".bad"
+assert_base_ref_rejected "_bad"
+assert_base_ref_rejected "release/1.3"
+assert_base_ref_rejected "$REF_114"
+assert_base_ref_rejected ""
+
 printf 'PASS: workflow retention regex, entrypoint, Dockerfile, and CI invariant tests passed\n'
