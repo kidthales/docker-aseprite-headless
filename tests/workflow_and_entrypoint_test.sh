@@ -103,6 +103,28 @@ fi
 DOCKERFILE="$REPO_ROOT/Dockerfile"
 LINT_YML="$REPO_ROOT/.github/workflows/lint.yml"
 BASE_YML="$REPO_ROOT/.github/workflows/base.yml"
+TASKFILE="$REPO_ROOT/Taskfile.yml"
+
+if ! grep -Eq 'ghcr\.io/jqlang/jq@sha256:[0-9a-f]{64}' "$TASKFILE"; then
+	printf 'FAIL: Taskfile.yml must pin ghcr.io/jqlang/jq by immutable @sha256 digest\n' >&2
+	exit 1
+fi
+if grep -Eq 'ghcr\.io/jqlang/jq:[^[:space:]]+' "$TASKFILE"; then
+	printf 'FAIL: Taskfile.yml must not use an unpinned ghcr.io/jqlang/jq tag\n' >&2
+	exit 1
+fi
+expected_jq_ver=$(sed -n 's/^[[:space:]]*# Pin ghcr\.io\/jqlang\/jq v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$TASKFILE" | head -n 1)
+if [ -z "$expected_jq_ver" ]; then
+	printf 'FAIL: Taskfile.yml must document the pinned ghcr.io/jqlang/jq vX.Y.Z version\n' >&2
+	exit 1
+fi
+if [ "${DOCKER_TEST_HARNESS:-0}" = "1" ]; then
+	actual_jq_ver=$(jq --version)
+	if [ "$actual_jq_ver" != "jq-${expected_jq_ver}" ]; then
+		printf 'FAIL: pinned jq digest resolved to %s, expected jq-%s\n' "$actual_jq_ver" "$expected_jq_ver" >&2
+		exit 1
+	fi
+fi
 
 # Semantic test of the live Dockerfile git clone + commit-SHA fallback block
 # shellcheck disable=SC2016
@@ -378,7 +400,7 @@ if [ "${1:-}" = "api" ] && [ "${2:-}" = "--paginate" ] && [ "${3:-}" = "--slurp"
 			printf '[{"actions_caches":[{"id":201,"created_at":"2026-11-17T01:00:00Z"}]}]\n'
 			;;
 		*)
-			printf '[{"actions_caches":[{"id":302,"key":"buildkit-blob-1-sha256:aaa","last_accessed_at":"2026-11-17T01:00:00Z","size_in_bytes":1000000000},{"id":301,"key":"index-amd64-1-abc#1","last_accessed_at":"2026-11-17T03:00:00Z","size_in_bytes":3000000000},{"id":304,"key":"cache-trivy-2026-11-17","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":101,"key":"ccache-amd64-main-1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":2000000000}]},{"actions_caches":[{"id":303,"key":"buildkit-blob-1-sha256:bbb","created_at":"2026-11-17T02:00:00Z","size_in_bytes":2000000000},{"id":305,"key":"buildkit-blob-1-sha256:ccc","last_accessed_at":"2026-11-16T00:00:00Z","size_in_bytes":100}]}]\n'
+			printf '[{"actions_caches":[{"id":302,"key":"buildkit-blob-1-sha256:aaa","last_accessed_at":"2026-11-17T01:00:00Z","size_in_bytes":1000000000},{"id":301,"key":"index-amd64-1-abc#1","last_accessed_at":"2026-11-17T03:00:00Z","size_in_bytes":3000000000},{"id":304,"key":"cache-trivy-2026-11-17","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":306,"key":"index-docs-v1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":5000000000},{"id":101,"key":"ccache-amd64-main-1","last_accessed_at":"2026-11-10T01:00:00Z","size_in_bytes":2000000000}]},{"actions_caches":[{"id":303,"key":"buildkit-blob-1-sha256:bbb","created_at":"2026-11-17T02:00:00Z","size_in_bytes":2000000000},{"id":307,"key":"index-arm64-1-def#1","last_accessed_at":"2026-11-16T01:00:00Z","size_in_bytes":500000000},{"id":305,"key":"buildkit-blob-1-sha256:ccc","last_accessed_at":"2026-11-16T00:00:00Z","size_in_bytes":100}]}]\n'
 			;;
 	esac
 	exit 0
@@ -388,21 +410,22 @@ exit 97
 EOF
 chmod +x "$TMP_BIN/gh"
 
-# Prune Case A (Positive): real jq keeps newest ccache (101, 201), preserves non-BuildKit caches (304),
-# keeps BuildKit entries within 5 GiB LRU budget (301, 303), and deletes older ccache (102, 103) and over-budget BuildKit entries (302, 305)
+# Prune Case A (Positive): real jq keeps newest ccache (101, 201), preserves non-BuildKit caches (304, 306),
+# keeps BuildKit entries within 5 GiB LRU budget (301, 303), and deletes older ccache (102, 103) and over-budget BuildKit entries (302, 307, 305)
 : > "$GH_LOG"
 PATH="$TMP_BIN:$PATH" GH_LOG="$GH_LOG" REPO="kidthales/docker-aseprite-headless" bash -c "$PRUNE_SNIPPET"
 for expected_del in \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/102" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/103" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/302" \
+	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/307" \
 	"api -X DELETE /repos/kidthales/docker-aseprite-headless/actions/caches/305"; do
 	if ! grep -Fq -- "$expected_del" "$GH_LOG"; then
 		printf 'FAIL: prune-ccache missing expected delete: %s\n' "$expected_del" >&2
 		exit 1
 	fi
 done
-for kept_id in 101 201 301 303 304; do
+for kept_id in 101 201 301 303 304 306; do
 	if grep -Fq -- "/actions/caches/${kept_id}" "$GH_LOG"; then
 		printf 'FAIL: prune-ccache must not delete newest, in-budget, or non-BuildKit cache id %s\n' "$kept_id" >&2
 		exit 1
@@ -538,6 +561,377 @@ printf '%s\n' \
 	'      - uses: actions/checkout@v7' > "$TMP_BIN/late-checkout.yml"
 if assert_trivy_jobs_have_checkout "$TMP_BIN/late-checkout.yml" 2>/dev/null; then
 	printf 'FAIL: expected trivyignores guard to fail when actions/checkout follows trivyignores\n' >&2
+	exit 1
+fi
+
+assert_mirror_and_base_trust_waiver() {
+	wf="$1"
+	awk '
+		function strip_yaml_scalar(val) {
+			sub(/[ \t]+#.*$/, "", val)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			if ((val ~ /^".*"$/) || (val ~ /^'\''.*'\''$/)) {
+				val = substr(val, 2, length(val) - 2)
+			}
+			return val
+		}
+		function check_inline() {
+			if (!has_docker_io || !has_mirror_gcr) {
+				printf "FAIL: %s buildkitd-config-inline must configure mirror.gcr.io for docker.io\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+		}
+		function finish_trivy_step(    valid_ref) {
+			if (!in_trivy_step) {
+				return
+			}
+			trivy_steps++
+			valid_ref = 0
+			if (trivy_image_ref == "${{ env.IMAGE_REF }}" && saw_bake_env_tag && saw_aseprite_env_ref) {
+				valid_ref = 1
+			} else if (trivy_image_ref ~ /^ghcr\.io\/\$\{\{[ \t]*github\.repository_owner[ \t]*\}\}\/aseprite:/ && saw_bake_ghcr_prefix) {
+				valid_ref = 1
+			} else if (trivy_image_ref ~ /^aseprite:/) {
+				valid_ref = 1
+			}
+			if (!valid_ref) {
+				printf "FAIL: %s trivy-action must scan the built ubuntu:26.04-based aseprite image (got image-ref: \"%s\")\n", FILENAME, trivy_image_ref > "/dev/stderr"
+				failed = 1
+			}
+			if (trivy_exit_code != "1") {
+				printf "FAIL: %s trivy-action must enforce exit-code: '\''1'\'' (got: \"%s\")\n", FILENAME, trivy_exit_code > "/dev/stderr"
+				failed = 1
+			}
+			if (valid_ref && trivy_exit_code == "1") {
+				valid_trivy_steps++
+			}
+			in_trivy_step = 0
+			in_trivy_with = 0
+		}
+		{
+			if (in_inline) {
+				if ($0 ~ /^[ \t]*$/) {
+					next
+				}
+				match($0, /^[ \t]*/)
+				if (RLENGTH > inline_indent) {
+					if (index($0, "[registry.\"docker.io\"]") > 0) {
+						has_docker_io = 1
+					}
+					if (index($0, "mirrors = [\"mirror.gcr.io\"]") > 0) {
+						has_mirror_gcr = 1
+					}
+					next
+				}
+				check_inline()
+				in_inline = 0
+			}
+			if (in_trivy_step && ($0 ~ /^[ \t]*-[ \t]+/ || $0 ~ /^  [A-Za-z0-9_-]+:/ || $0 ~ /^[A-Za-z0-9_-]+:/)) {
+				finish_trivy_step()
+			}
+			if (in_trivy_with) {
+				if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) {
+					next
+				}
+				match($0, /^[ \t]*/)
+				if (RLENGTH > trivy_with_indent) {
+					if ($0 ~ /^[ \t]*image-ref:[ \t]*/) {
+						val = $0
+						sub(/^[ \t]*image-ref:[ \t]*/, "", val)
+						trivy_image_ref = strip_yaml_scalar(val)
+					} else if ($0 ~ /^[ \t]*exit-code:[ \t]*/) {
+						val = $0
+						sub(/^[ \t]*exit-code:[ \t]*/, "", val)
+						trivy_exit_code = strip_yaml_scalar(val)
+					}
+					next
+				}
+				in_trivy_with = 0
+			}
+			if ($0 ~ /^[ \t]*#/) {
+				comment_buf = comment_buf "\n" $0
+				next
+			}
+			if ($0 ~ /^[ \t]*buildkitd-config-inline:[ \t]*\|?[ \t]*(#.*)?$/) {
+				found_inline++
+				lc_buf = tolower(comment_buf)
+				if (lc_buf !~ /trust[ \t]+(decision|waiver):/ ||
+					index(lc_buf, "mirror.gcr.io") == 0 ||
+					lc_buf !~ /pull[- ]through/ ||
+					index(lc_buf, "docker.io") == 0 ||
+					index(lc_buf, "ubuntu:26.04") == 0 ||
+					index(lc_buf, "trivy") == 0) {
+					printf "FAIL: %s buildkitd-config-inline requires explicit trust waiver comment for mirror.gcr.io pull-through and Trivy-scanned ubuntu:26.04 tag tracking\n", FILENAME > "/dev/stderr"
+					failed = 1
+				}
+				match($0, /^[ \t]*/)
+				inline_indent = RLENGTH
+				in_inline = 1
+				has_docker_io = 0
+				has_mirror_gcr = 0
+				comment_buf = ""
+				next
+			}
+			comment_buf = ""
+			if ($0 ~ /^[ \t]*IMAGE_REF:[ \t]*aseprite:/) {
+				saw_aseprite_env_ref = 1
+			}
+			if ($0 ~ /\*\.tags=\$\{\{[ \t]*env\.IMAGE_REF[ \t]*\}\}/) {
+				saw_bake_env_tag = 1
+			}
+			if ($0 ~ /^[ \t]*IMAGES_PREFIX:[ \t]*ghcr\.io\/\$\{\{[ \t]*github\.repository_owner[ \t]*\}\}\//) {
+				saw_bake_ghcr_prefix = 1
+			}
+			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?docker\/bake-action@/) {
+				has_bake = 1
+			}
+			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?aquasecurity\/trivy-action@/) {
+				in_trivy_step = 1
+				in_trivy_with = 0
+				trivy_image_ref = ""
+				trivy_exit_code = ""
+				next
+			}
+			if (in_trivy_step && $0 ~ /^[ \t]*with:[ \t]*(#.*)?$/) {
+				match($0, /^[ \t]*/)
+				trivy_with_indent = RLENGTH
+				in_trivy_with = 1
+			}
+		}
+		END {
+			if (in_inline) {
+				check_inline()
+			}
+			finish_trivy_step()
+			if (found_inline == 0) {
+				printf "FAIL: %s must define buildkitd-config-inline with mirror.gcr.io trust waiver\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			if (!has_bake) {
+				printf "FAIL: %s must build the ubuntu:26.04-based image via docker/bake-action\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			if (valid_trivy_steps == 0) {
+				printf "FAIL: %s must run aquasecurity/trivy-action against the built aseprite image to satisfy the ubuntu:26.04 trust waiver\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			exit failed
+		}
+	' "$wf"
+}
+
+for wf in "$LINT_YML" "$BASE_YML"; do
+	assert_mirror_and_base_trust_waiver "$wf"
+done
+
+from_lines=$(grep -E '^FROM[[:space:]]+' "$DOCKERFILE" || true)
+if [ -z "$from_lines" ]; then
+	printf 'FAIL: no FROM instructions found in %s\n' "$DOCKERFILE" >&2
+	exit 1
+fi
+non_waived_from=$(printf '%s\n' "$from_lines" | grep -Ev '^FROM[[:space:]]+ubuntu:26\.04([[:space:]]+AS[[:space:]]+[A-Za-z0-9_-]+)?$' || true)
+if [ -n "$non_waived_from" ]; then
+	printf 'FAIL: Dockerfile base images must match the ubuntu:26.04 trust waiver (found: %s)\n' "$non_waived_from" >&2
+	exit 1
+fi
+
+write_waiver_fixture() {
+	out="$1"
+	waiver_mode="$2"
+	trivy_mode="$3"
+	{
+		printf '%s\n' \
+			'jobs:' \
+			'  build:' \
+			'    env:' \
+			'      IMAGE_REF: aseprite:pr-amd64' \
+			'    steps:' \
+			'      - uses: docker/setup-buildx-action@v4' \
+			'        with:'
+		case "$waiver_mode" in
+			valid)
+				printf '%s\n' \
+					'          # Trust decision: mirror.gcr.io is Google pull-through cache for docker.io.' \
+					'          # Base images track ubuntu:26.04 by tag and are Trivy-scanned.'
+				;;
+			incomplete)
+				printf '%s\n' \
+					'          # Trust decision: mirror.gcr.io is a pull-through cache for docker.io.'
+				;;
+			reworded)
+				printf '%s\n' \
+					'          # trust decision: mirror.gcr.io pull through cache for docker.io; ubuntu:26.04 scanned by trivy.'
+				;;
+			none)
+				;;
+		esac
+		# shellcheck disable=SC2016
+		printf '%s\n' \
+			'          buildkitd-config-inline: |' \
+			'            [registry."docker.io"]' \
+			'              mirrors = ["mirror.gcr.io"]' \
+			'      - uses: docker/bake-action@v7' \
+			'        with:' \
+			'          set: |' \
+			'            *.tags=${{ env.IMAGE_REF }}'
+		case "$trivy_mode" in
+			none)
+				;;
+			no-image-ref)
+				printf '%s\n' \
+					'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' \
+					'        with:' \
+					"          exit-code: '1'"
+				;;
+			default)
+				# shellcheck disable=SC2016
+				printf '%s\n' \
+					'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' \
+					'        with:' \
+					'          image-ref: ${{ env.IMAGE_REF }}' \
+					"          exit-code: '1'"
+				;;
+			*)
+				printf '%s\n' \
+					'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' \
+					'        with:' \
+					"          image-ref: $trivy_mode" \
+					"          exit-code: '1'"
+				;;
+		esac
+	} > "$out"
+}
+
+write_waiver_fixture "$TMP_BIN/missing-trust-waiver.yml" "none" "default"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/missing-trust-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when waiver comment is missing\n' >&2
+	exit 1
+fi
+
+write_waiver_fixture "$TMP_BIN/incomplete-trust-waiver.yml" "incomplete" "default"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/incomplete-trust-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when ubuntu:26.04 / Trivy waiver details are missing\n' >&2
+	exit 1
+fi
+
+write_waiver_fixture "$TMP_BIN/missing-trivy-for-waiver.yml" "valid" "none"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/missing-trivy-for-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when aquasecurity/trivy-action is absent\n' >&2
+	exit 1
+fi
+
+write_waiver_fixture "$TMP_BIN/unrelated-trivy-image.yml" "valid" "alpine:latest"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/unrelated-trivy-image.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when trivy-action scans an unrelated image\n' >&2
+	exit 1
+fi
+
+write_waiver_fixture "$TMP_BIN/missing-trivy-image-ref.yml" "valid" "no-image-ref"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/missing-trivy-image-ref.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when trivy-action omits image-ref\n' >&2
+	exit 1
+fi
+
+write_waiver_fixture "$TMP_BIN/reworded-trust-waiver.yml" "reworded" "default"
+assert_mirror_and_base_trust_waiver "$TMP_BIN/reworded-trust-waiver.yml"
+
+assert_prune_covers_matrix_arches() {
+	wf="$1"
+	awk '
+		/^jobs:[ \t]*(#.*)?$/ { in_jobs = 1; next }
+		/^[A-Za-z0-9_-]+:/ {
+			if (in_jobs) {
+				in_jobs = 0
+				job = ""
+				in_matrix = 0
+			}
+			next
+		}
+		in_jobs && /^  [A-Za-z0-9_-]+:[ \t]*(#.*)?$/ {
+			job = $1
+			sub(/:.*/, "", job)
+			in_matrix = 0
+			next
+		}
+		in_jobs && job == "build-and-push" {
+			if ($0 ~ /^[ \t]*matrix:[ \t]*(#.*)?$/) {
+				match($0, /^[ \t]*/)
+				matrix_indent = RLENGTH
+				in_matrix = 1
+				next
+			}
+			if (in_matrix) {
+				if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*#/) {
+					next
+				}
+				match($0, /^[ \t]*/)
+				if (RLENGTH <= matrix_indent) {
+					in_matrix = 0
+				} else if ($0 ~ /^[ \t]*(-[ \t]+)?arch:[ \t]*[A-Za-z0-9_-]+/) {
+					val = $0
+					sub(/^[ \t]*(-[ \t]+)?arch:[ \t]*/, "", val)
+					sub(/[ \t]+#.*$/, "", val)
+					gsub(/^[ \t]+|[ \t]+$/, "", val)
+					matrix_arches[val] = 1
+					matrix_arch_count++
+				}
+			}
+		}
+		in_jobs && job == "prune-ccache" {
+			if ($0 ~ /^[ \t]*arches="[^"]+"/) {
+				val = $0
+				sub(/^[ \t]*arches="/, "", val)
+				sub(/".*$/, "", val)
+				n = split(val, parts, /[ \t]+/)
+				for (i = 1; i <= n; i++) {
+					if (parts[i] != "") {
+						prune_arches[parts[i]] = 1
+					}
+				}
+			}
+			if ($0 ~ /--arg arches "\$arches"/) {
+				uses_dynamic_jq = 1
+			}
+		}
+		END {
+			if (matrix_arch_count == 0) {
+				printf "FAIL: %s build-and-push matrix declared no arches\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			if (!uses_dynamic_jq) {
+				printf "FAIL: %s prune-ccache must pass --arg arches \"$arches\" dynamically to jq\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			for (a in matrix_arches) {
+				if (!(a in prune_arches)) {
+					printf "FAIL: %s prune-ccache arches list is missing build-and-push matrix arch \"%s\"\n", FILENAME, a > "/dev/stderr"
+					failed = 1
+				}
+			}
+			exit failed
+		}
+	' "$wf"
+}
+
+assert_prune_covers_matrix_arches "$BASE_YML"
+
+# shellcheck disable=SC2016
+printf '%s\n' \
+	'jobs:' \
+	'  build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        include:' \
+	'          - arch: amd64' \
+	'          - arch: arm64' \
+	'          - arch: riscv64' \
+	'  prune-ccache:' \
+	'    steps:' \
+	'      - run: |' \
+	'          arches="amd64 arm64"' \
+	'          jq -r --arg arches "$arches" "."' > "$TMP_BIN/missing-prune-arch.yml"
+if assert_prune_covers_matrix_arches "$TMP_BIN/missing-prune-arch.yml" 2>/dev/null; then
+	printf 'FAIL: expected prune arch parity check to fail when matrix adds an uncovered arch\n' >&2
 	exit 1
 fi
 

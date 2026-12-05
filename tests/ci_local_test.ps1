@@ -345,6 +345,16 @@ try {
     }
 
     # Case 16 (Boundary): fingerprint truncation bounds and >10MiB file notice
+    $maxIgnoredDepth = 5
+    $maxIgnoredFiles = 200
+    $baselineIgnoredRaw = @(& $RealGit -c core.quotePath=false -C $SandboxRepo ls-files --others --ignored --exclude-standard)
+    Assert-True ($LASTEXITCODE -eq 0) "git ls-files baseline check failed with exit code $LASTEXITCODE"
+    $baselineIgnored = @(
+        $baselineIgnoredRaw |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+    Assert-True ($baselineIgnored.Count -eq 0) "Expected clean ignored-file baseline before Case 16, found: $($baselineIgnored -join ', ')"
+
     $deepDir = Join-Path $SandboxRepo "d1/d2/d3/d4/d5"
     New-Item -ItemType Directory -Path $deepDir -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $deepDir "deep.lock") -Value "deep"
@@ -367,9 +377,28 @@ try {
         $manyFiles.Add($p)
     }
     try {
+        $seededIgnoredRaw = @(& $RealGit -c core.quotePath=false -C $SandboxRepo ls-files --others --ignored --exclude-standard)
+        Assert-True ($LASTEXITCODE -eq 0) "git ls-files --others --ignored failed with exit code $LASTEXITCODE"
+        $seededCandidateIgnored = @(
+            $seededIgnoredRaw |
+                Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and
+                    $_ -notmatch '(^|/)\.ci-local/'
+                }
+        )
+        $seededDepthFiltered = @(
+            $seededCandidateIgnored |
+                Where-Object { ($_ -split '/').Count -le $maxIgnoredDepth }
+        )
+        $expectedSkippedDepth = $seededCandidateIgnored.Count - $seededDepthFiltered.Count
+        $expectedSkippedCount = [Math]::Max(0, $seededDepthFiltered.Count - $maxIgnoredFiles)
+        Assert-True ($expectedSkippedDepth -eq 1) "Expected 1 depth-filtered ignored file in Case 16 sandbox, got $expectedSkippedDepth"
+        Assert-True ($expectedSkippedCount -gt 0) "Expected positive skipped_count in Case 16 sandbox, got $expectedSkippedCount"
+
         $res = Invoke-CiLocalInSandbox -RepoDir $SandboxRepo -BinDir $BinAll
         Assert-True ($res.ExitCode -eq 0) "Expected bounded fingerprint run to pass, got $($res.ExitCode): $($res.Output)"
-        Assert-True ($res.Output -match "Fingerprint bounds applied: skipped_depth=1 \(max_depth=5\), skipped_count=5 \(max_files=200\), size_mtime_only=1 \(>10MiB\)\.") "Expected truncation notice with exact counts, got: $($res.Output)"
+        $expectedNoticePattern = "Fingerprint bounds applied: skipped_depth=$expectedSkippedDepth \(max_depth=$maxIgnoredDepth\), skipped_count=$expectedSkippedCount \(max_files=$maxIgnoredFiles\), size_mtime_only=1 \(>10MiB\)\."
+        Assert-True ($res.Output -match $expectedNoticePattern) "Expected truncation notice matching '$expectedNoticePattern', got: $($res.Output)"
 
         $resMutatedLarge = Invoke-CiLocalInSandbox -RepoDir $SandboxRepo -BinDir $BinAll -ExtraEnv @{ MOCK_APPEND_FILE = $largeIgnored }
         Assert-True ($resMutatedLarge.ExitCode -ne 0) "Expected size/mtime mutation of >10MiB file to fail Gate 3"
