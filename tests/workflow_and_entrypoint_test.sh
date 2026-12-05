@@ -935,4 +935,111 @@ if assert_prune_covers_matrix_arches "$TMP_BIN/missing-prune-arch.yml" 2>/dev/nu
 	exit 1
 fi
 
+assert_checkout_persist_credentials_disabled() {
+	wf="$1"
+	awk '
+		function strip_yaml_scalar(val) {
+			sub(/[ \t]+#.*$/, "", val)
+			gsub(/^[ \t]+|[ \t]+$/, "", val)
+			if ((val ~ /^".*"$/) || (val ~ /^'\''.*'\''$/)) {
+				val = substr(val, 2, length(val) - 2)
+			}
+			return val
+		}
+		function finish_checkout_step() {
+			if (!in_checkout) {
+				return
+			}
+			if (persist_creds != "false") {
+				printf "FAIL: %s actions/checkout step at line %d must set persist-credentials: false (got: \"%s\")\n", FILENAME, checkout_line, persist_creds > "/dev/stderr"
+				failed = 1
+			}
+			in_checkout = 0
+			in_with = 0
+		}
+		/^[ \t]*#/ || /^[ \t]*$/ { next }
+		{
+			if (in_checkout) {
+				if ($0 ~ /^[ \t]*-[ \t]+/ || $0 ~ /^  [A-Za-z0-9_-]+:/ || $0 ~ /^[A-Za-z0-9_-]+:/) {
+					finish_checkout_step()
+				}
+			}
+			if (in_checkout) {
+				if (in_with) {
+					match($0, /^[ \t]*/)
+					if (RLENGTH > with_indent) {
+						if ($0 ~ /^[ \t]*persist-credentials:[ \t]*/) {
+							val = $0
+							sub(/^[ \t]*persist-credentials:[ \t]*/, "", val)
+							persist_creds = tolower(strip_yaml_scalar(val))
+						}
+						next
+					}
+					in_with = 0
+				}
+				if ($0 ~ /^[ \t]*with:[ \t]*(#.*)?$/) {
+					match($0, /^[ \t]*/)
+					with_indent = RLENGTH
+					in_with = 1
+					next
+				}
+				next
+			}
+			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?actions\/checkout@/) {
+				in_checkout = 1
+				in_with = 0
+				checkout_line = NR
+				persist_creds = ""
+			}
+		}
+		END {
+			finish_checkout_step()
+			exit failed
+		}
+	' "$wf"
+}
+
+for wf in "$REPO_ROOT"/.github/workflows/*.yml; do
+	assert_checkout_persist_credentials_disabled "$wf"
+done
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' > "$TMP_BIN/checkout-missing-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-missing-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when persist-credentials is omitted\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          persist-credentials: true' > "$TMP_BIN/checkout-true-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-true-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when persist-credentials is true\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  first:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          persist-credentials: false' \
+	'  second:' \
+	'    steps:' \
+	'      - uses: actions/checkout@v7' \
+	'        with:' \
+	'          sparse-checkout: .trivyignore' > "$TMP_BIN/checkout-second-missing-persist-creds.yml"
+if assert_checkout_persist_credentials_disabled "$TMP_BIN/checkout-second-missing-persist-creds.yml" 2>/dev/null; then
+	printf 'FAIL: expected checkout guard to fail when a subsequent checkout omits persist-credentials\n' >&2
+	exit 1
+fi
+
 printf 'PASS: workflow retention regex, entrypoint, Dockerfile, and CI invariant tests passed\n'
