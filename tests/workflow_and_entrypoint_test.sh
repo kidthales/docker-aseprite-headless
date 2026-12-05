@@ -551,4 +551,138 @@ if assert_trivy_jobs_have_checkout "$TMP_BIN/late-checkout.yml" 2>/dev/null; the
 	exit 1
 fi
 
+assert_mirror_and_base_trust_waiver() {
+	wf="$1"
+	awk '
+		function check_inline() {
+			if (!has_docker_io || !has_mirror_gcr) {
+				printf "FAIL: %s buildkitd-config-inline must configure mirror.gcr.io for docker.io\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+		}
+		{
+			if (in_inline) {
+				if ($0 ~ /^[ \t]*$/) {
+					next
+				}
+				match($0, /^[ \t]*/)
+				if (RLENGTH > inline_indent) {
+					if (index($0, "[registry.\"docker.io\"]") > 0) {
+						has_docker_io = 1
+					}
+					if (index($0, "mirrors = [\"mirror.gcr.io\"]") > 0) {
+						has_mirror_gcr = 1
+					}
+					next
+				}
+				check_inline()
+				in_inline = 0
+			}
+			if ($0 ~ /^[ \t]*#/) {
+				comment_buf = comment_buf "\n" $0
+				next
+			}
+			if ($0 ~ /^[ \t]*buildkitd-config-inline:[ \t]*\|?[ \t]*(#.*)?$/) {
+				found_inline++
+				if (index(comment_buf, "Trust decision:") == 0 ||
+					index(comment_buf, "mirror.gcr.io") == 0 ||
+					index(comment_buf, "pull-through") == 0 ||
+					index(comment_buf, "docker.io") == 0 ||
+					index(comment_buf, "ubuntu:26.04") == 0 ||
+					index(comment_buf, "Trivy") == 0) {
+					printf "FAIL: %s buildkitd-config-inline requires explicit trust waiver comment for mirror.gcr.io pull-through and Trivy-scanned ubuntu:26.04 tag tracking\n", FILENAME > "/dev/stderr"
+					failed = 1
+				}
+				match($0, /^[ \t]*/)
+				inline_indent = RLENGTH
+				in_inline = 1
+				has_docker_io = 0
+				has_mirror_gcr = 0
+				comment_buf = ""
+				next
+			}
+			comment_buf = ""
+			if ($0 ~ /^[ \t]*(-[ \t]+)?uses:[ \t]*['\''"]?aquasecurity\/trivy-action@/) {
+				has_trivy = 1
+			}
+		}
+		END {
+			if (in_inline) {
+				check_inline()
+			}
+			if (found_inline == 0) {
+				printf "FAIL: %s must define buildkitd-config-inline with mirror.gcr.io trust waiver\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			if (!has_trivy) {
+				printf "FAIL: %s must run aquasecurity/trivy-action to satisfy the ubuntu:26.04 trust waiver\n", FILENAME > "/dev/stderr"
+				failed = 1
+			}
+			exit failed
+		}
+	' "$wf"
+}
+
+for wf in "$LINT_YML" "$BASE_YML"; do
+	assert_mirror_and_base_trust_waiver "$wf"
+done
+
+from_lines=$(grep -E '^FROM[[:space:]]+' "$DOCKERFILE" || true)
+if [ -z "$from_lines" ]; then
+	printf 'FAIL: no FROM instructions found in %s\n' "$DOCKERFILE" >&2
+	exit 1
+fi
+non_waived_from=$(printf '%s\n' "$from_lines" | grep -Ev '^FROM[[:space:]]+ubuntu:26\.04([[:space:]]+AS[[:space:]]+[A-Za-z0-9_-]+)?$' || true)
+if [ -n "$non_waived_from" ]; then
+	printf 'FAIL: Dockerfile base images must match the ubuntu:26.04 trust waiver (found: %s)\n' "$non_waived_from" >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: docker/setup-buildx-action@v4' \
+	'        with:' \
+	'          buildkitd-config-inline: |' \
+	'            [registry."docker.io"]' \
+	'              mirrors = ["mirror.gcr.io"]' \
+	'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' > "$TMP_BIN/missing-trust-waiver.yml"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/missing-trust-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when waiver comment is missing\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: docker/setup-buildx-action@v4' \
+	'        with:' \
+	'          # Trust decision: mirror.gcr.io is a pull-through cache for docker.io.' \
+	'          buildkitd-config-inline: |' \
+	'            [registry."docker.io"]' \
+	'              mirrors = ["mirror.gcr.io"]' \
+	'      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25' > "$TMP_BIN/incomplete-trust-waiver.yml"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/incomplete-trust-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when ubuntu:26.04 / Trivy waiver details are missing\n' >&2
+	exit 1
+fi
+
+printf '%s\n' \
+	'jobs:' \
+	'  build:' \
+	'    steps:' \
+	'      - uses: docker/setup-buildx-action@v4' \
+	'        with:' \
+	'          # Trust decision: mirror.gcr.io is Google pull-through cache for docker.io.' \
+	'          # Base images track ubuntu:26.04 by tag and are Trivy-scanned.' \
+	'          buildkitd-config-inline: |' \
+	'            [registry."docker.io"]' \
+	'              mirrors = ["mirror.gcr.io"]' > "$TMP_BIN/missing-trivy-for-waiver.yml"
+if assert_mirror_and_base_trust_waiver "$TMP_BIN/missing-trivy-for-waiver.yml" 2>/dev/null; then
+	printf 'FAIL: expected trust waiver guard to fail when aquasecurity/trivy-action is absent\n' >&2
+	exit 1
+fi
+
 printf 'PASS: workflow retention regex, entrypoint, Dockerfile, and CI invariant tests passed\n'
