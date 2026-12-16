@@ -26,15 +26,22 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Prune Untagged & Obsolete GHCR Images
+      - name: Checkout repository tags
+        uses: actions/checkout@v7
+        with:
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Prune Untagged & Ephemeral GHCR Images
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           package: aseprite
           delete-untagged: true
           older-than: 30 days
-          delete-tags: '.*'
+          delete-tags: '^(sha|pr)-.*$'
           use-regex: true
           exclude-tags: '^(main|latest|main-headless.*|v[0-9]+\.[0-9]+\.[0-9]+-headless.*|v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-headless.*)$'
+          validate: true
           dry-run: ${{ inputs.dry-run || false }}
 
