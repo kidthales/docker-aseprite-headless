@@ -6,30 +6,108 @@ REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 CLEAN_YML="$REPO_ROOT/.github/workflows/clean.yml"
 ENTRYPOINT="$REPO_ROOT/entrypoint.sh"
 
-# Extract the live exclude-tags regex from clean.yml
-EXCLUDE_REGEX=$(sed -n "s/^[[:space:]]*exclude-tags:[[:space:]]*'\([^']*\)'.*/\1/p" "$CLEAN_YML")
-if [ -z "$EXCLUDE_REGEX" ]; then
-	printf 'FAIL: could not extract exclude-tags regex from %s\n' "$CLEAN_YML" >&2
+# Clean workflow hygiene, ephemeral delete-tags, static base_pattern, and fail-closed dynamic release/batch exclusion tests
+if ! grep -Eq '^[[:space:]]*uses:[[:space:]]*actions/checkout@v7[[:space:]]*$' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml must check out tags with actions/checkout@v7\n' >&2
+	exit 1
+fi
+if ! grep -Eq '^[[:space:]]*fetch-tags:[[:space:]]*true[[:space:]]*$' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml checkout must set fetch-tags: true\n' >&2
+	exit 1
+fi
+if ! grep -Eq '^[[:space:]]*validate:[[:space:]]*true[[:space:]]*$' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml ghcr-cleanup-action must enable validate: true\n' >&2
+	exit 1
+fi
+if ! grep -Eq '^[[:space:]]*use-regex:[[:space:]]*true[[:space:]]*$' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml ghcr-cleanup-action must enable use-regex: true\n' >&2
+	exit 1
+fi
+if ! grep -Eq '^[[:space:]]*delete-untagged:[[:space:]]*true[[:space:]]*$' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml ghcr-cleanup-action must enable delete-untagged: true\n' >&2
+	exit 1
+fi
+if grep -Eq "^[[:space:]]*delete-tags:[[:space:]]*'\.\*'[[:space:]]*$" "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml must not use opt-out delete-tags: '\''.*'\''\n' >&2
+	exit 1
+fi
+# shellcheck disable=SC2016
+if ! grep -Fq 'exclude-tags: ${{ steps.resolve-exclude-tags.outputs.exclude-tags }}' "$CLEAN_YML"; then
+	printf 'FAIL: clean.yml must wire dynamic exclude-tags output from resolve-exclude-tags\n' >&2
+	exit 1
+fi
+
+DELETE_REGEX=$(sed -n "s/^[[:space:]]*delete-tags:[[:space:]]*'\([^']*\)'.*/\1/p" "$CLEAN_YML")
+if [ "$DELETE_REGEX" != '^(sha|pr)-.*$' ]; then
+	printf 'FAIL: clean.yml delete-tags must be '\''^(sha|pr)-.*$'\'' (got: "%s")\n' "$DELETE_REGEX" >&2
+	exit 1
+fi
+
+assert_delete_targets() {
+	tag="$1"
+	if ! printf '%s\n' "$tag" | grep -Eq "$DELETE_REGEX"; then
+		printf 'FAIL: expected delete-tags regex to target ephemeral tag %s\n' "$tag" >&2
+		exit 1
+	fi
+}
+
+assert_delete_ignores() {
+	tag="$1"
+	if printf '%s\n' "$tag" | grep -Eq "$DELETE_REGEX"; then
+		printf 'FAIL: expected delete-tags regex to ignore non-ephemeral tag %s\n' "$tag" >&2
+		exit 1
+	fi
+}
+
+# Positive ephemeral delete-tags assertions
+assert_delete_targets "sha-5a36b5d"
+assert_delete_targets "sha-5a36b5d-amd64"
+assert_delete_targets "sha-5a36b5d-arm64"
+assert_delete_targets "pr-69"
+assert_delete_targets "pr-69-amd64"
+assert_delete_targets "pr-69-headless"
+
+# Negative & boundary ephemeral delete-tags assertions
+assert_delete_ignores ""
+assert_delete_ignores "main"
+assert_delete_ignores "latest"
+assert_delete_ignores "main-headless"
+assert_delete_ignores "v1.3.18.6-headless"
+assert_delete_ignores "v1.3.18.6-headless-amd64"
+assert_delete_ignores "2026-10-03"
+assert_delete_ignores "v1.2.3"
+assert_delete_ignores "1.0.0"
+assert_delete_ignores "2026.11.0"
+assert_delete_ignores "sha"
+assert_delete_ignores "pr"
+assert_delete_ignores "sha256"
+assert_delete_ignores "my-pr-1"
+assert_delete_ignores "release-sha-1"
+
+# Extract the live static base_pattern from clean.yml resolve-exclude-tags step
+BASE_EXCLUDE_REGEX=$(sed -n "s/^[[:space:]]*base_pattern='\([^']*\)'.*/\1/p" "$CLEAN_YML")
+if [ -z "$BASE_EXCLUDE_REGEX" ]; then
+	printf 'FAIL: could not extract base_pattern regex from %s\n' "$CLEAN_YML" >&2
 	exit 1
 fi
 
 assert_tag_matches() {
 	tag="$1"
-	if ! printf '%s\n' "$tag" | grep -Eq "$EXCLUDE_REGEX"; then
-		printf 'FAIL: expected exclude-tags regex to match tag %s\n' "$tag" >&2
+	if ! printf '%s\n' "$tag" | grep -Eq "$BASE_EXCLUDE_REGEX"; then
+		printf 'FAIL: expected base_pattern regex to match tag %s\n' "$tag" >&2
 		exit 1
 	fi
 }
 
 assert_tag_rejected() {
 	tag="$1"
-	if printf '%s\n' "$tag" | grep -Eq "$EXCLUDE_REGEX"; then
-		printf 'FAIL: expected exclude-tags regex to reject tag %s\n' "$tag" >&2
+	if printf '%s\n' "$tag" | grep -Eq "$BASE_EXCLUDE_REGEX"; then
+		printf 'FAIL: expected base_pattern regex to reject tag %s\n' "$tag" >&2
 		exit 1
 	fi
 }
 
-# Positive retention assertions
+# Positive static retention assertions
 assert_tag_matches "main"
 assert_tag_matches "latest"
 assert_tag_matches "main-headless"
@@ -38,15 +116,29 @@ assert_tag_matches "main-headless-arm64"
 assert_tag_matches "v1.3.18.6-headless"
 assert_tag_matches "v1.3.18.6-headless-amd64"
 assert_tag_matches "v1.4.0-headless"
+assert_tag_matches "1.0.0"
+assert_tag_matches "v1.2.3"
+assert_tag_matches "2026.11.0"
+assert_tag_matches "v2026.11.0-rc1"
+assert_tag_matches "v1.2.3-rc.1+build.2"
+assert_tag_matches "2025-11-11"
+assert_tag_matches "2026-10-03"
+assert_tag_matches "v2026-10-03"
+assert_tag_matches "2026-10-03-hotfix"
 
-# Negative retention assertions (must not be excluded from pruning)
+# Negative & boundary static retention assertions (must not be protected by base_pattern)
 assert_tag_rejected ""
 assert_tag_rejected "pr-69-headless"
+assert_tag_rejected "sha-5a36b5d"
+assert_tag_rejected "sha-5a36b5d-amd64"
 assert_tag_rejected "25.10"
 assert_tag_rejected "v1.3-headless"
 assert_tag_rejected "v1.3.18.6"
 assert_tag_rejected "main-foo"
 assert_tag_rejected "nightly-main-headless"
+assert_tag_rejected "2026-10"
+assert_tag_rejected "1.2.3foo"
+assert_tag_rejected "2026-10-03foo"
 
 # Entrypoint behavior and negative exit-code propagation tests
 TMP_BIN=$(mktemp -d)
@@ -1163,5 +1255,337 @@ assert_base_ref_rejected "_bad"
 assert_base_ref_rejected "release/1.3"
 assert_base_ref_rejected "$REF_114"
 assert_base_ref_rejected ""
+
+# Semantic test of the live resolve-exclude-tags pre-step in clean.yml
+RESOLVE_SNIPPET=$(awk '
+	/id:[[:space:]]*resolve-exclude-tags/ { in_step=1 }
+	in_step && /run: \|/ { in_run=1; next }
+	in_run {
+		if (/^          /) {
+			sub(/^          /, "")
+			print
+		} else if (/^$/) {
+			print ""
+		} else {
+			exit
+		}
+	}
+' "$CLEAN_YML")
+if [ -z "$RESOLVE_SNIPPET" ]; then
+	printf 'FAIL: could not extract resolve-exclude-tags script from %s\n' "$CLEAN_YML" >&2
+	exit 1
+fi
+
+RESOLVE_SCRIPT="$TMP_BIN/resolve_exclude_tags.sh"
+printf '%s\n' "$RESOLVE_SNIPPET" > "$RESOLVE_SCRIPT"
+
+CLEAN_MOCK_BIN="$TMP_BIN/clean-mock"
+mkdir -p "$CLEAN_MOCK_BIN"
+cat > "$CLEAN_MOCK_BIN/gh" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "${MOCK_GH_EXIT:-0}" -ne 0 ]; then
+	exit "${MOCK_GH_EXIT}"
+fi
+printf '%b' "${MOCK_GH_OUTPUT:-}"
+EOF
+cat > "$CLEAN_MOCK_BIN/git" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "${MOCK_GIT_EXIT:-0}" -ne 0 ]; then
+	exit "${MOCK_GIT_EXIT}"
+fi
+printf '%b' "${MOCK_GIT_OUTPUT:-}"
+EOF
+chmod +x "$CLEAN_MOCK_BIN/gh" "$CLEAN_MOCK_BIN/git"
+
+run_clean_resolve() {
+	out_file="$1"
+	err_file="$2"
+	gh_out="$3"
+	git_out="$4"
+	gh_exit="${5:-0}"
+	git_exit="${6:-0}"
+	batch_path="${7:-$BATCH_YML}"
+	: > "$out_file"
+	set +e
+	PATH="$CLEAN_MOCK_BIN:$PATH" \
+		REPO="kidthales/docker-aseprite-headless" \
+		GITHUB_OUTPUT="$out_file" \
+		BATCH_WORKFLOW_PATH="$batch_path" \
+		MOCK_GH_OUTPUT="$gh_out" \
+		MOCK_GIT_OUTPUT="$git_out" \
+		MOCK_GH_EXIT="$gh_exit" \
+		MOCK_GIT_EXIT="$git_exit" \
+		bash "$RESOLVE_SCRIPT" 2>"$err_file"
+	rc=$?
+	set -e
+	return "$rc"
+}
+
+# Positive: combines GH releases + git tags + batch.yml matrix refs, deduplicates, and produces ReDoS-safe anchored literals
+OUT_POS="$TMP_BIN/clean_pos.out"
+ERR_POS="$TMP_BIN/clean_pos.err"
+if ! run_clean_resolve "$OUT_POS" "$ERR_POS" \
+	'2026-10-03\n2026.11.0\nrelease-rc.1+build(2)\nv1.0[1]\nv1.0]2\n(a+)+b\na.*.*b\na{1}|c?^$\\\n' \
+	'2025-11-11\n2026-10-03\nv1.3.18.6\n'; then
+	printf 'FAIL: resolve-exclude-tags should succeed when releases, git tags, and batch.yml resolve\n' >&2
+	exit 1
+fi
+if [ -s "$ERR_POS" ]; then
+	printf 'FAIL: valid resolve-exclude-tags run must not write to stderr\n' >&2
+	exit 1
+fi
+
+RESOLVED_LINE=$(cat "$OUT_POS")
+case "$RESOLVED_LINE" in
+	exclude-tags=*) RESOLVED_PATTERNS="${RESOLVED_LINE#exclude-tags=}" ;;
+	*)
+		printf 'FAIL: resolve-exclude-tags must emit exclude-tags=<patterns> to GITHUB_OUTPUT\n' >&2
+		exit 1
+		;;
+esac
+
+PATTERN_FILE="$TMP_BIN/resolved_patterns.txt"
+printf '%s\n' "$RESOLVED_PATTERNS" | tr ',' '\n' > "$PATTERN_FILE"
+
+FIRST_PATTERN=$(head -n 1 "$PATTERN_FILE")
+if [ "$FIRST_PATTERN" != "$BASE_EXCLUDE_REGEX" ]; then
+	printf 'FAIL: resolved exclude-tags must begin with base_pattern\n' >&2
+	exit 1
+fi
+
+if [ "$(grep -cxF '^2026-10-03$' "$PATTERN_FILE")" -ne 1 ]; then
+	printf 'FAIL: resolved exclude-tags must deduplicate overlapping release and git tags\n' >&2
+	exit 1
+fi
+
+for expected_pat in \
+	'^v1\.3\.15\.5-headless$' \
+	'^v1\.3\.16\.1-headless$' \
+	'^v1\.3\.17\.2-headless$' \
+	'^v1\.3\.18\.6-headless$' \
+	'^main-headless$' \
+	'^v1\.3\.18\.6$' \
+	'^release-rc\.1\+build\(2\)$' \
+	'^v1\.0\[1\]$' \
+	'^v1\.0\]2$' \
+	'^\(a\+\)\+b$' \
+	'^a\.\*\.\*b$' \
+	'^a\{1\}\|c\?\^\$\\$'; do
+	if ! grep -qxF -- "$expected_pat" "$PATTERN_FILE"; then
+		printf 'FAIL: resolved exclude-tags missing expected anchored/escaped pattern %s\n' "$expected_pat" >&2
+		exit 1
+	fi
+done
+
+# ReDoS-safety invariant: every dynamic pattern must be ^...$ with zero unescaped regex metacharacters,
+# and static patterns must contain no nested quantifiers and handle long adversarial inputs cleanly.
+if ! awk '
+	NR == 1 { next }
+	{
+		if (substr($0, 1, 1) != "^" || substr($0, length($0), 1) != "$") {
+			printf "FAIL: dynamic pattern not strictly anchored: %s\n", $0 > "/dev/stderr"
+			exit 1
+		}
+		body = substr($0, 2, length($0) - 2)
+		escaped = 0
+		for (i = 1; i <= length(body); i++) {
+			ch = substr(body, i, 1)
+			if (escaped) {
+				escaped = 0
+				continue
+			}
+			if (ch == "\\") {
+				escaped = 1
+				continue
+			}
+			if (index(".^$*+?(){}|[]", ch) > 0) {
+				printf "FAIL: unescaped regex metacharacter \"%s\" in dynamic pattern: %s\n", ch, $0 > "/dev/stderr"
+				exit 1
+			}
+		}
+		if (escaped) {
+			printf "FAIL: trailing dangling backslash in dynamic pattern: %s\n", $0 > "/dev/stderr"
+			exit 1
+		}
+	}
+' "$PATTERN_FILE"; then
+	exit 1
+fi
+
+for static_re in "$BASE_EXCLUDE_REGEX" "$DELETE_REGEX"; do
+	if printf '%s\n' "$static_re" | grep -Eq '\([^)]*[*+?][^)]*\)[*+{]'; then
+		printf 'FAIL: static regex contains nested quantifier ReDoS hazard: %s\n' "$static_re" >&2
+		exit 1
+	fi
+done
+
+ADV_SUFFIX=$(awk 'BEGIN { for (i = 0; i < 2000; i++) printf "a"; printf "!" }')
+ADV_SEMVER="v1.2.3-${ADV_SUFFIX}"
+ADV_SHA="sha-${ADV_SUFFIX}"
+if printf '%s\n%s\n' "$ADV_SUFFIX" "$ADV_SEMVER" | grep -Eq "$BASE_EXCLUDE_REGEX"; then
+	printf 'FAIL: base_pattern must reject long adversarial non-matching inputs\n' >&2
+	exit 1
+fi
+if ! printf '%s\n' "$ADV_SHA" | grep -Eq "$DELETE_REGEX"; then
+	printf 'FAIL: delete-tags must match long sha-* input cleanly\n' >&2
+	exit 1
+fi
+
+matches_any_exclude_pattern() {
+	candidate="$1"
+	while IFS= read -r pat; do
+		if printf '%s\n' "$candidate" | grep -Eq "$pat"; then
+			return 0
+		fi
+	done < "$PATTERN_FILE"
+	return 1
+}
+
+for tag in \
+	"latest" \
+	"main" \
+	"v1.3.15.5-headless" \
+	"v1.3.18.6-headless" \
+	"main-headless" \
+	"v1.3.18.6" \
+	"2025-11-11" \
+	"2026-10-03" \
+	"2026.11.0" \
+	"release-rc.1+build(2)" \
+	"v1.0[1]" \
+	"v1.0]2" \
+	"(a+)+b" \
+	"a.*.*b" \
+	"a{1}|c?^\$\\"; do
+	if ! matches_any_exclude_pattern "$tag"; then
+		printf 'FAIL: resolved exclude-tags must protect %s\n' "$tag" >&2
+		exit 1
+	fi
+done
+
+for tag in \
+	"sha-5a36b5d" \
+	"pr-69-headless" \
+	"release-rcx1+build(2)" \
+	"release-rc.1+build(2)-extra" \
+	"v1.01" \
+	"v1.0[1]-extra" \
+	"aaab" \
+	"axxxb" \
+	"v1.3.18.6-extra"; do
+	if matches_any_exclude_pattern "$tag"; then
+		printf 'FAIL: resolved exclude-tags must not protect %s\n' "$tag" >&2
+		exit 1
+	fi
+done
+
+# Boundary: succeeds when releases and git tags are both empty so long as batch.yml resolves matrix refs
+OUT_BATCH_ONLY="$TMP_BIN/clean_batch_only.out"
+ERR_BATCH_ONLY="$TMP_BIN/clean_batch_only.err"
+if ! run_clean_resolve "$OUT_BATCH_ONLY" "$ERR_BATCH_ONLY" "" ""; then
+	printf 'FAIL: resolve-exclude-tags should succeed when only batch.yml matrix refs resolve\n' >&2
+	exit 1
+fi
+if ! grep -Fq '^v1\.3\.18\.6-headless$' "$OUT_BATCH_ONLY" || ! grep -Fq '^main-headless$' "$OUT_BATCH_ONLY"; then
+	printf 'FAIL: batch.yml matrix refs must be protected when releases and git tags are empty\n' >&2
+	exit 1
+fi
+
+# Boundary: supports block-sequence YAML formatting in batch.yml matrix aseprite-git-ref
+BLOCK_BATCH_YML="$TMP_BIN/batch-block.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref:' \
+	"          - 'custom-lts' # pinned" \
+	'          - "v2.0.0-beta"' > "$BLOCK_BATCH_YML"
+OUT_BLOCK="$TMP_BIN/clean_block.out"
+ERR_BLOCK="$TMP_BIN/clean_block.err"
+if ! run_clean_resolve "$OUT_BLOCK" "$ERR_BLOCK" "" "" 0 0 "$BLOCK_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags should parse block-sequence aseprite-git-ref entries\n' >&2
+	exit 1
+fi
+if ! grep -Fq '^custom-lts-headless$' "$OUT_BLOCK" || ! grep -Fq '^v2\.0\.0-beta-headless$' "$OUT_BLOCK"; then
+	printf 'FAIL: block-sequence batch.yml refs must produce <ref>-headless exclude patterns\n' >&2
+	exit 1
+fi
+
+# Negative (fail-closed): missing batch.yml, empty matrix refs, gh failure, git failure, comma, whitespace, control chars
+OUT_FAIL="$TMP_BIN/clean_fail.out"
+ERR_FAIL="$TMP_BIN/clean_fail.err"
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" "v1.3.18.6\n" 0 0 "$TMP_BIN/nonexistent-batch.yml"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed when batch.yml is missing\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: missing batch.yml must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+EMPTY_BATCH_YML="$TMP_BIN/batch-empty.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref: []' > "$EMPTY_BATCH_YML"
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "v1.3.18.6\n" 0 0 "$EMPTY_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed when batch.yml declares no refs\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: empty batch.yml refs must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" "v1.3.18.6\n" 1 0; then
+	printf 'FAIL: resolve-exclude-tags must fail closed when gh api exits non-zero\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: gh api failure must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "" 0 1; then
+	printf 'FAIL: resolve-exclude-tags must fail closed when git tag --list exits non-zero\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: git tag failure must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" 'bad,tag\n'; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on comma in tag name\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: comma-containing tag must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" 'bad tag\n'; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on whitespace in tag name\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: whitespace-containing tag must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" 'bad\ttag\n'; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on control character in tag name\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: control-char tag must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
 
 printf 'PASS: workflow retention regex, entrypoint, Dockerfile, and CI invariant tests passed\n'
