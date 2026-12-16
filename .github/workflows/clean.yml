@@ -104,7 +104,7 @@ jobs:
               ref_indent = indent
               val = $0
               sub(/^[ \t]*aseprite-git-ref:[ \t]*/, "", val)
-              sub(/[ \t]+#.*$/, "", val)
+              sub(/(^|[ \t]+)#.*$/, "", val)
               gsub(/^[ \t]+|[ \t]+$/, "", val)
               if (val ~ /^\[.*\]$/) {
                 val = substr(val, 2, length(val) - 2)
@@ -116,6 +116,9 @@ jobs:
                   }
                 }
                 in_ref_list = 0
+              } else if (val ~ /^\[/) {
+                print "ERROR: unsupported multi-line or unclosed YAML flow sequence for aseprite-git-ref." > "/dev/stderr"
+                exit 1
               } else if (val == "") {
                 in_ref_list = 1
               } else {
@@ -133,6 +136,13 @@ jobs:
             echo "ERROR: failed to resolve matrix aseprite-git-ref entries from ${batch_workflow}; failing closed to protect GHCR release tags." >&2
             exit 1
           fi
+
+          while IFS= read -r ref; do
+            if ! [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,112}$ ]]; then
+              echo "ERROR: resolved batch aseprite-git-ref '${ref}' failed OCI ref validation; failing closed to protect GHCR release tags." >&2
+              exit 1
+            fi
+          done <<< "$batch_refs"
 
           batch_tags="$(printf '%s\n' "$batch_refs" | awk 'NF { print $0 "-headless" }')"
 

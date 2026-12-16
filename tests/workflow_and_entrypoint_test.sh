@@ -1543,6 +1543,73 @@ if [ -s "$OUT_FAIL" ]; then
 	exit 1
 fi
 
+MULTILINE_FLOW_BATCH_YML="$TMP_BIN/batch-multiline-flow.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref: [' \
+	'          v1.3.18.6,' \
+	'          main' \
+	'        ]' > "$MULTILINE_FLOW_BATCH_YML"
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "v1.3.18.6\n" 0 0 "$MULTILINE_FLOW_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on multi-line YAML flow sequence\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: multi-line flow sequence batch.yml must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+UNCLOSED_FLOW_BATCH_YML="$TMP_BIN/batch-unclosed-flow.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref: [v1.3.18.6' > "$UNCLOSED_FLOW_BATCH_YML"
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "v1.3.18.6\n" 0 0 "$UNCLOSED_FLOW_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on unclosed YAML flow sequence\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: unclosed flow sequence batch.yml must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+INVALID_REF_BATCH_YML="$TMP_BIN/batch-invalid-ref.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref: [v1.3.18.6, -bad]' > "$INVALID_REF_BATCH_YML"
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "v1.3.18.6\n" 0 0 "$INVALID_REF_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on invalid OCI ref in batch.yml\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: invalid OCI ref in batch.yml must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
+INVALID_CHAR_REF_BATCH_YML="$TMP_BIN/batch-invalid-char-ref.yml"
+printf '%s\n' \
+	'jobs:' \
+	'  batch-build-and-push:' \
+	'    strategy:' \
+	'      matrix:' \
+	'        aseprite-git-ref: [bad/ref]' > "$INVALID_CHAR_REF_BATCH_YML"
+if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "2026-10-03\n" "v1.3.18.6\n" 0 0 "$INVALID_CHAR_REF_BATCH_YML"; then
+	printf 'FAIL: resolve-exclude-tags must fail closed on slash in batch.yml ref\n' >&2
+	exit 1
+fi
+if [ -s "$OUT_FAIL" ]; then
+	printf 'FAIL: invalid char ref in batch.yml must not write GITHUB_OUTPUT\n' >&2
+	exit 1
+fi
+
 if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" "v1.3.18.6\n" 1 0; then
 	printf 'FAIL: resolve-exclude-tags must fail closed when gh api exits non-zero\n' >&2
 	exit 1
@@ -1579,13 +1646,15 @@ if [ -s "$OUT_FAIL" ]; then
 	exit 1
 fi
 
-if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" 'bad\ttag\n'; then
-	printf 'FAIL: resolve-exclude-tags must fail closed on control character in tag name\n' >&2
-	exit 1
-fi
-if [ -s "$OUT_FAIL" ]; then
-	printf 'FAIL: control-char tag must not write GITHUB_OUTPUT\n' >&2
-	exit 1
-fi
+for ctrl_tag in 'bad\ttag\n' 'bad\007tag\n' 'bad\033tag\n'; do
+	if run_clean_resolve "$OUT_FAIL" "$ERR_FAIL" "" "$ctrl_tag"; then
+		printf 'FAIL: resolve-exclude-tags must fail closed on control character in tag name (%s)\n' "$ctrl_tag" >&2
+		exit 1
+	fi
+	if [ -s "$OUT_FAIL" ]; then
+		printf 'FAIL: control-char tag must not write GITHUB_OUTPUT (%s)\n' "$ctrl_tag" >&2
+		exit 1
+	fi
+done
 
 printf 'PASS: workflow retention regex, entrypoint, Dockerfile, and CI invariant tests passed\n'
