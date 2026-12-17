@@ -26,7 +26,7 @@ The primary purpose of this repository is to build an immutable OCI artifact tha
 FROM ubuntu:26.04
 
 # 1. Copy the pre-compiled Aseprite CLI binary
-COPY --from=ghcr.io/kidthales/aseprite:v1.3.18.6-headless /opt/aseprite/bin/aseprite /usr/local/bin/aseprite
+COPY --from=ghcr.io/kidthales/aseprite:v1.3.18.7-headless /opt/aseprite/bin/aseprite /usr/local/bin/aseprite
 
 # 2. Install minimal runtime dependencies (including libfontconfig1 for brotli/font rendering)
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
@@ -77,7 +77,7 @@ You can customize build variables by creating a `.env` file in the root director
 
 ```dotenv
 IMAGES_PREFIX="kidthales/"
-ASEPRITE_GIT_REF="v1.3.18.6"
+ASEPRITE_GIT_REF="v1.3.18.7"
 ASEPRITE_BUILD_TYPE="Release"
 PLATFORMS=["linux/amd64", "linux/arm64"]
 ```
@@ -102,7 +102,7 @@ docker run --rm -it aseprite:main-headless --help
 docker run --rm -it --user "$(id -u):$(id -g)" -v "${PWD}:/workspace" aseprite:main-headless --batch --layer "Layer 1" sprite.aseprite --save-as sprite.png
 
 # Build a specific Aseprite release tag
-ASEPRITE_GIT_REF=v1.3.18.6 docker buildx bake -f .env -f docker-bake.hcl --pull --no-cache
+ASEPRITE_GIT_REF=v1.3.18.7 docker buildx bake -f .env -f docker-bake.hcl --pull --no-cache
 ```
 
 > [!NOTE]
