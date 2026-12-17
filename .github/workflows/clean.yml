@@ -26,15 +26,156 @@ jobs:
       contents: read
       packages: write
     steps:
-      - name: Prune Untagged & Obsolete GHCR Images
+      - name: Checkout repository tags
+        uses: actions/checkout@v7
+        with:
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Resolve Protected Release, Git & Batch Tags
+        id: resolve-exclude-tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          base_pattern='^(main|latest|main-headless.*|v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?-headless.*|v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?|v?[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9A-Za-z.-]+)?)$'
+          batch_workflow="${BATCH_WORKFLOW_PATH:-.github/workflows/batch.yml}"
+
+          if [ ! -f "$batch_workflow" ]; then
+            echo "ERROR: batch workflow not found at ${batch_workflow}; failing closed to protect GHCR release tags." >&2
+            exit 1
+          fi
+
+          if ! release_tags="$(gh api --paginate "repos/${REPO}/releases" --jq '.[].tag_name // empty')"; then
+            echo "ERROR: failed to query GitHub releases for ${REPO}; failing closed to protect GHCR release tags." >&2
+            exit 1
+          fi
+
+          if ! git_tags="$(git tag --list)"; then
+            echo "ERROR: failed to list git tags; failing closed to protect GHCR release tags." >&2
+            exit 1
+          fi
+
+          batch_refs="$(awk '
+            BEGIN { q = sprintf("%c", 39) }
+            function trim_scalar(s) {
+              sub(/[ \t]+#.*$/, "", s)
+              gsub(/^[ \t]+|[ \t]+$/, "", s)
+              if ((substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") || (substr(s, 1, 1) == q && substr(s, length(s), 1) == q)) {
+                if (length(s) >= 2) {
+                  s = substr(s, 2, length(s) - 2)
+                  gsub(/^[ \t]+|[ \t]+$/, "", s)
+                }
+              }
+              return s
+            }
+            /^[ \t]*#/ || /^[ \t]*$/ { next }
+            {
+              match($0, /^[ \t]*/)
+              indent = RLENGTH
+            }
+            in_matrix && indent <= matrix_indent {
+              in_matrix = 0
+              in_ref_list = 0
+            }
+            /^[ \t]*matrix:[ \t]*(#.*)?$/ {
+              in_matrix = 1
+              matrix_indent = indent
+              in_ref_list = 0
+              next
+            }
+            in_matrix && in_ref_list {
+              if (indent <= ref_indent && $0 !~ /^[ \t]*-[ \t]+/) {
+                in_ref_list = 0
+              } else if ($0 ~ /^[ \t]*-[ \t]+/) {
+                item = $0
+                sub(/^[ \t]*-[ \t]+/, "", item)
+                item = trim_scalar(item)
+                if (item != "") {
+                  print item
+                }
+                next
+              }
+            }
+            in_matrix && /^[ \t]*aseprite-git-ref:[ \t]*/ {
+              ref_indent = indent
+              val = $0
+              sub(/^[ \t]*aseprite-git-ref:[ \t]*/, "", val)
+              sub(/(^|[ \t]+)#.*$/, "", val)
+              gsub(/^[ \t]+|[ \t]+$/, "", val)
+              if (val ~ /^\[.*\]$/) {
+                val = substr(val, 2, length(val) - 2)
+                n = split(val, items, /,/)
+                for (i = 1; i <= n; i++) {
+                  item = trim_scalar(items[i])
+                  if (item != "") {
+                    print item
+                  }
+                }
+                in_ref_list = 0
+              } else if (val ~ /^\[/) {
+                print "ERROR: unsupported multi-line or unclosed YAML flow sequence for aseprite-git-ref." > "/dev/stderr"
+                exit 1
+              } else if (val == "") {
+                in_ref_list = 1
+              } else {
+                item = trim_scalar(val)
+                if (item != "") {
+                  print item
+                }
+                in_ref_list = 0
+              }
+              next
+            }
+          ' "$batch_workflow")"
+
+          if [ -z "$batch_refs" ]; then
+            echo "ERROR: failed to resolve matrix aseprite-git-ref entries from ${batch_workflow}; failing closed to protect GHCR release tags." >&2
+            exit 1
+          fi
+
+          while IFS= read -r ref; do
+            if ! [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,112}$ ]]; then
+              echo "ERROR: resolved batch aseprite-git-ref '${ref}' failed OCI ref validation; failing closed to protect GHCR release tags." >&2
+              exit 1
+            fi
+          done <<< "$batch_refs"
+
+          batch_tags="$(printf '%s\n' "$batch_refs" | awk 'NF { print $0 "-headless" }')"
+
+          raw_tags="$(printf '%s\n%s\n%s\n' "$release_tags" "$git_tags" "$batch_tags" | awk 'NF' | sort -u)"
+          if [ -z "$raw_tags" ]; then
+            echo "ERROR: no release, git, or batch tags resolved; failing closed." >&2
+            exit 1
+          fi
+
+          if printf '%s\n' "$raw_tags" | grep -qE '[,[:space:][:cntrl:]]'; then
+            echo "ERROR: resolved tag contains unsupported comma, whitespace, or control character." >&2
+            exit 1
+          fi
+
+          escaped_tags="$(printf '%s\n' "$raw_tags" | sed -e 's/[].^$*+?(){}|[\]/\\&/g' -e 's/^/^/' -e 's/$/$/' | paste -sd ',' -)"
+          if [ -z "$escaped_tags" ]; then
+            echo "ERROR: failed to format dynamic exclude-tags patterns." >&2
+            exit 1
+          fi
+
+          exclude_tags="${base_pattern},${escaped_tags}"
+          printf 'exclude-tags=%s\n' "$exclude_tags" >> "$GITHUB_OUTPUT"
+
+      - name: Prune Untagged & Ephemeral GHCR Images
         uses: dataaxiom/ghcr-cleanup-action@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           package: aseprite
           delete-untagged: true
           older-than: 30 days
-          delete-tags: '.*'
+          delete-tags: '^(sha|pr)-.*$'
           use-regex: true
-          exclude-tags: '^(main|latest|main-headless.*|v[0-9]+\.[0-9]+\.[0-9]+-headless.*|v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-headless.*)$'
+          exclude-tags: ${{ steps.resolve-exclude-tags.outputs.exclude-tags }}
+          validate: true
           dry-run: ${{ inputs.dry-run || false }}
 
