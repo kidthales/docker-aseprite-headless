@@ -115,6 +115,8 @@ assert_tag_matches "main-headless-amd64"
 assert_tag_matches "main-headless-arm64"
 assert_tag_matches "v1.3.18.6-headless"
 assert_tag_matches "v1.3.18.6-headless-amd64"
+assert_tag_matches "v1.3.18.7-headless"
+assert_tag_matches "v1.3.18.7-headless-amd64"
 assert_tag_matches "v1.4.0-headless"
 assert_tag_matches "1.0.0"
 assert_tag_matches "v1.2.3"
@@ -147,7 +149,7 @@ trap 'rm -rf "$TMP_BIN"' EXIT
 cat > "$TMP_BIN/aseprite" <<'EOF'
 #!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-	printf 'Aseprite 1.3.18.6-x64\n'
+	printf 'Aseprite 1.3.18.7-x64\n'
 	exit 0
 fi
 printf 'aseprite mock: unsupported args: %s\n' "$*" >&2
@@ -274,8 +276,8 @@ chmod +x "$TMP_BIN/git"
 # Case A: branch/tag clone succeeds on primary path with shallow flags and without invoking fallback fetch
 : > "$GIT_LOG"
 rm -rf "$CLONE_TARGET"
-PATH="$TMP_BIN:$PATH" GIT_LOG="$GIT_LOG" CLONE_TARGET="$CLONE_TARGET" aseprite_git_ref="v1.3.18.6" MOCK_CLONE_FAIL=0 sh -ec "$CLONE_SNIPPET"
-expected_clone="clone -b v1.3.18.6 --depth 1 --recursive --shallow-submodules https://github.com/aseprite/aseprite.git $CLONE_TARGET"
+PATH="$TMP_BIN:$PATH" GIT_LOG="$GIT_LOG" CLONE_TARGET="$CLONE_TARGET" aseprite_git_ref="v1.3.18.7" MOCK_CLONE_FAIL=0 sh -ec "$CLONE_SNIPPET"
+expected_clone="clone -b v1.3.18.7 --depth 1 --recursive --shallow-submodules https://github.com/aseprite/aseprite.git $CLONE_TARGET"
 if ! grep -Fq -- "$expected_clone" "$GIT_LOG"; then
 	printf 'FAIL: primary clone missing expected shallow flags: %s\n' "$expected_clone" >&2
 	exit 1
@@ -1245,7 +1247,7 @@ REF_113=$(awk 'BEGIN { for (i = 0; i < 113; i++) printf "a" }')
 REF_114=$(awk 'BEGIN { for (i = 0; i < 114; i++) printf "a" }')
 
 assert_base_ref_matches "main"
-assert_base_ref_matches "v1.3.18.6"
+assert_base_ref_matches "v1.3.18.7"
 assert_base_ref_matches "$SHA_REF"
 assert_base_ref_matches "$REF_113"
 
@@ -1328,7 +1330,7 @@ OUT_POS="$TMP_BIN/clean_pos.out"
 ERR_POS="$TMP_BIN/clean_pos.err"
 if ! run_clean_resolve "$OUT_POS" "$ERR_POS" \
 	'2026-10-03\n2026.11.0\nrelease-rc.1+build(2)\nv1.0[1]\nv1.0]2\n(a+)+b\na.*.*b\na{1}|c?^$\\\n' \
-	'2025-11-11\n2026-10-03\nv1.3.18.6\n'; then
+	'2025-11-11\n2026-10-03\nv1.3.18.7\n'; then
 	printf 'FAIL: resolve-exclude-tags should succeed when releases, git tags, and batch.yml resolve\n' >&2
 	exit 1
 fi
@@ -1364,9 +1366,9 @@ for expected_pat in \
 	'^v1\.3\.15\.5-headless$' \
 	'^v1\.3\.16\.1-headless$' \
 	'^v1\.3\.17\.2-headless$' \
-	'^v1\.3\.18\.6-headless$' \
+	'^v1\.3\.18\.7-headless$' \
 	'^main-headless$' \
-	'^v1\.3\.18\.6$' \
+	'^v1\.3\.18\.7$' \
 	'^release-rc\.1\+build\(2\)$' \
 	'^v1\.0\[1\]$' \
 	'^v1\.0\]2$' \
@@ -1448,8 +1450,9 @@ for tag in \
 	"main" \
 	"v1.3.15.5-headless" \
 	"v1.3.18.6-headless" \
+	"v1.3.18.7-headless" \
 	"main-headless" \
-	"v1.3.18.6" \
+	"v1.3.18.7" \
 	"2025-11-11" \
 	"2026-10-03" \
 	"2026.11.0" \
@@ -1474,7 +1477,7 @@ for tag in \
 	"v1.0[1]-extra" \
 	"aaab" \
 	"axxxb" \
-	"v1.3.18.6-extra"; do
+	"v1.3.18.7-extra"; do
 	if matches_any_exclude_pattern "$tag"; then
 		printf 'FAIL: resolved exclude-tags must not protect %s\n' "$tag" >&2
 		exit 1
@@ -1488,7 +1491,7 @@ if ! run_clean_resolve "$OUT_BATCH_ONLY" "$ERR_BATCH_ONLY" "" ""; then
 	printf 'FAIL: resolve-exclude-tags should succeed when only batch.yml matrix refs resolve\n' >&2
 	exit 1
 fi
-if ! grep -Fq '^v1\.3\.18\.6-headless$' "$OUT_BATCH_ONLY" || ! grep -Fq '^main-headless$' "$OUT_BATCH_ONLY"; then
+if ! grep -Fq '^v1\.3\.18\.7-headless$' "$OUT_BATCH_ONLY" || ! grep -Fq '^main-headless$' "$OUT_BATCH_ONLY"; then
 	printf 'FAIL: batch.yml matrix refs must be protected when releases and git tags are empty\n' >&2
 	exit 1
 fi
